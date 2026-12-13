@@ -5,7 +5,7 @@ from app.models import Base
 def main():
     with engine.begin() as connection:
         Base.metadata.create_all(connection)
-        # История допускает только добавление записей.
+        # история допускает только добавление записей
         connection.exec_driver_sql("""
             CREATE OR REPLACE FUNCTION prevent_history_changes()
             RETURNS trigger LANGUAGE plpgsql AS $$
