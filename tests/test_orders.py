@@ -39,6 +39,7 @@ def test_health():
 def test_create():
     order = create()
     assert order["status"] == "draft"
+    assert order["food_ready"] is False
     assert order["number"].startswith("ORD-")
     assert client.get(f"{URL}/{order['id']}").json()["id"] == order["id"]
 
