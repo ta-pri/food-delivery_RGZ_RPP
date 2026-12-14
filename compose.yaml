@@ -22,6 +22,19 @@ services:
       db:
         condition: service_healthy
     restart: "no"
+    healthcheck:
+      disable: true
+
+  app:
+    build: .
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
 
 volumes:
   delivery_data:
