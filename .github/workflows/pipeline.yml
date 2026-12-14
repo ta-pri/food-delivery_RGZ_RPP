@@ -1,0 +1,133 @@
+name: CI/CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install ruff==0.15.16
+      - run: ruff check
+
+  test:
+    runs-on: ubuntu-latest
+    env:
+      DB_HOST: 127.0.0.1
+      POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+    services:
+      db:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: delivery
+          POSTGRES_USER: delivery
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U delivery -d delivery"
+          --health-interval 3s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt
+      - run: python -m scripts.create_schema
+      - run: python -m pytest -q
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: docker build .
+
+  deploy:
+    if: github.event_name == 'push'
+    needs: [lint, test, build]
+    runs-on: ubuntu-latest
+    env:
+      POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Start Compose services
+        run: docker compose up -d --build
+      - name: Smoke test
+        run: |
+          python3 - <<'PY'
+          import json
+          from time import sleep
+          from urllib.request import Request, urlopen
+
+          base_url = "http://127.0.0.1:8000"
+          for attempt in range(30):
+              try:
+                  with urlopen(f"{base_url}/health", timeout=2) as response:
+                      if response.status == 200:
+                          break
+              except OSError:
+                  pass
+              sleep(2)
+          else:
+              raise SystemExit("GET /health did not return HTTP 200")
+
+          def post(path, payload, expected_code, expected_status):
+              request = Request(
+                  f"{base_url}{path}",
+                  data=json.dumps(payload).encode("utf-8"),
+                  headers={
+                      "Content-Type": "application/json",
+                      "X-Role": "client",
+                      "X-Actor": "CI",
+                  },
+                  method="POST",
+              )
+              with urlopen(request, timeout=5) as response:
+                  order = json.load(response)
+                  if response.status != expected_code or order["status"] != expected_status:
+                      raise SystemExit(
+                          f"POST {path}: HTTP {response.status}, order status {order['status']}"
+                      )
+                  return order
+
+          orders = "/api/v1/orders"
+          order = post(
+              orders,
+              {
+                  "customer_name": "CI Customer",
+                  "phone": "+79991234567",
+                  "address": "Test address",
+                  "restaurant_name": "CI Restaurant",
+                  "items": "Test order",
+                  "amount": 500,
+                  "distance_km": 2,
+              },
+              201,
+              "draft",
+          )
+          post(f"{orders}/{order['id']}/actions/submit", {}, 200, "checking")
+          print("Smoke test passed: /health, order creation, and submit")
+          PY
+      - name: Remove Compose services
+        if: always()
+        run: docker compose down --volumes
